@@ -11,3 +11,5 @@ node_modules
 
 .server-ingress
 .server-ingress.previous
+__pycache__/
+*.py[cod]
