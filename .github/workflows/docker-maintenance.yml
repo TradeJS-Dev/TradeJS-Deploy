@@ -33,7 +33,7 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
-          source: "scripts/docker-image-prune.sh,scripts/docker-image-maintenance.py"
+          source: "scripts/docker-image-prune.sh,scripts/docker-image-maintenance.py,scripts/host_files.py"
           target: ~/
 
       - name: Remove old Docker images and expired leases

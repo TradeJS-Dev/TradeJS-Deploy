@@ -1,5 +1,6 @@
 import contextlib
 import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -56,6 +57,105 @@ class MaintenanceTests(unittest.TestCase):
         (self.root / 'release.env.previous').write_text(self.release.replace(f'{1:040x}', f'{10:040x}'))
         self.snapshot = m.release_snapshot(self.root)
         self.assertEqual(self.plan()[1], [])
+
+    def evidence(self, name, end=1, active=True, completed=False):
+        bundle = self.root / 'data/runtime-evidence/ready/production/2026/12/04' / name
+        bundle.mkdir(parents=True)
+        digest = self.old['Id']
+        ref = self.repo + '@' + digest
+        self.old['RepoDigests'] = [ref]
+        value = {'artifactId': name, 'userName': 'root',
+                 'window': {'startTime': 0, 'endTime': end},
+                 'producer': {'imageDigest': digest, 'projectSha': f'{10:040x}'},
+                 'deployment': {'id': 'production', 'accountId': 'account',
+                                'deploymentCompositionId': 'dc1:old'},
+                 'runtime': {'trades': [{'trade': {'status': 'active' if active else 'closed'}}]}}
+        payload = json.dumps(value).encode()
+        descriptor = {'file': 'runtime-evidence.json', 'bytes': len(payload),
+                      'sha256': hashlib.sha256(payload).hexdigest()}
+        manifest = {'artifactId': name, 'deploymentId': 'production', 'payload': descriptor}
+        (bundle / 'runtime-evidence.json').write_bytes(payload)
+        (bundle / 'manifest.json').write_text(json.dumps(manifest))
+        (bundle / '.complete').write_text(name)
+        if completed:
+            replay = self.root / 'data/runtime-feedback/ready' / name
+            replay.mkdir(parents=True)
+            replay_payload = b'{}'
+            replay_manifest = {'artifactId': name + '-replay',
+                               'deploymentId': 'production', 'producer': value['producer'], 'window': value['window'],
+                               'runtimeEvidence': {'artifactId': name, 'payloadSha256': descriptor['sha256']},
+                               'payloads': {'replayEvidence': {'file': 'replay-runtime-evidence.json',
+                                   'bytes': len(replay_payload), 'sha256': hashlib.sha256(replay_payload).hexdigest()}}}
+            (replay / 'manifest.json').write_text(json.dumps(replay_manifest))
+            (replay / '.complete').write_text(name + '-replay')
+            (replay / 'replay-runtime-evidence.json').write_bytes(replay_payload)
+            receipt = self.root / 'data/runtime-feedback/completed/production' / (name + '.json')
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            receipt.write_text(json.dumps({'runtimeEvidenceArtifactId': name, 'runtimeFeedbackBundle': str(replay)}))
+        return bundle, ref
+
+    def test_pending_evidence_preserves_image_before_first_replay(self):
+        _, ref = self.evidence('pending', active=False)
+        required, _ = m.evidence_image_refs(self.root)
+        self.assertIn(ref, required)
+        _, delete, keep = m.plan(self.images, [], self.snapshot, NOW, 86400, required)
+        self.assertNotIn(self.old, delete)
+        self.assertIn(self.old['Id'], keep)
+
+    def test_completed_replay_keeps_latest_open_position_until_closed(self):
+        _, ref = self.evidence('open', active=True, completed=True)
+        self.assertIn(ref, m.evidence_image_refs(self.root)[0])
+        self.evidence('closed', end=2, active=False, completed=True)
+        self.assertNotIn(ref, m.evidence_image_refs(self.root)[0])
+
+    def test_checksum_failure_stops_cleanup(self):
+        bundle, _ = self.evidence('changed')
+        (bundle / 'runtime-evidence.json').write_text('{}')
+        with self.assertRaises(ValueError):
+            m.evidence_image_refs(self.root)
+
+    def test_invalid_completion_does_not_release_image(self):
+        _, ref = self.evidence('unverified', active=False, completed=True)
+        replay = self.root / 'data/runtime-feedback/ready/unverified/replay-runtime-evidence.json'
+        replay.write_text('changed')
+        self.assertIn(ref, m.evidence_image_refs(self.root)[0])
+
+    def test_completion_from_another_image_does_not_release_image(self):
+        _, ref = self.evidence('wrong-image', active=False, completed=True)
+        manifest_path = self.root / 'data/runtime-feedback/ready/wrong-image/manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        manifest['producer']['imageDigest'] = 'sha256:' + 'f' * 64
+        manifest_path.write_text(json.dumps(manifest))
+        self.assertIn(ref, m.evidence_image_refs(self.root)[0])
+
+    def test_new_evidence_during_cleanup_prevents_image_removal(self):
+        with patch.object(m, 'evidence_image_refs', return_value=({self.repo + '@' + self.old['Id']}, [])), \
+                patch.object(m, 'docker') as docker:
+            self.old['RepoDigests'] = [self.repo + '@' + self.old['Id']]
+            m.apply(self.root, self.snapshot, [], [self.old], set())
+        self.assertFalse(any(c.args[:2] == ('image', 'rm') for c in docker.call_args_list))
+
+    def test_publication_after_planning_stops_before_docker_removal(self):
+        stamp = m.evidence_stamp(self.root)
+        self.evidence('published')
+        with patch.object(m, 'docker') as docker, self.assertRaises(ValueError):
+            m.apply(self.root, self.snapshot, [], [self.old], set(), (set(), stamp))
+        docker.assert_not_called()
+
+    def test_linked_parent_cannot_hide_retention_inputs(self):
+        outside = self.root / 'outside'
+        outside.mkdir()
+        (self.root / 'data').symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            m.evidence_stamp(self.root)
+
+    def test_expired_lease_does_not_make_pending_evidence_image_removable(self):
+        _, ref = self.evidence('pending-lease', active=False)
+        required, _ = m.evidence_image_refs(self.root)
+        leases, delete, keep = m.plan(self.images, [container(self.old, '1')], self.snapshot, NOW, 86400, required)
+        self.assertEqual(len(leases), 1)
+        self.assertNotIn(self.old, delete)
+        self.assertIn(self.old['Id'], keep)
 
     def test_only_stopped_expired_positive_leases_are_deleted(self):
         for expiry, status, should_expire in [

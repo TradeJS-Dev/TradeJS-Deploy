@@ -150,6 +150,15 @@ Cleanup preserves images referenced by any remaining container, every image in
 `release.env` and `release.env.previous` when present, and the two newest images
 with full-SHA tags for each TradeJS component. Images younger than 24 hours and
 tagged images outside the five TradeJS component repositories are retained.
+Cleanup also verifies sealed runtime evidence and completed replay checksums.
+It preserves the exact producer image for every bundle without a verified replay
+and for open positions in the latest evidence of each deployment, account and
+composition. This protection applies before the first replay attempt and does
+not expire with a lease. An image is eligible again only after all its pending
+bundles have a verified replay and the latest evidence records no open positions.
+Missing historical images are reported separately and are never replaced with
+the current image. Invalid evidence stops cleanup; evidence publication or
+replacement during cleanup also stops it before the next removal.
 Missing or invalid release state, or a declared image missing locally, stops
 cleanup before deletion. Release files are parsed as data, never executed.
 
