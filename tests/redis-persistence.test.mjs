@@ -15,15 +15,21 @@ const cleanupScript = path.join(
 );
 const image = 'ghcr.io/tradejs-dev/tradejs-redis-stack:4029b3b618010c6b2ba65071ddc15ad6c246fa0e';
 
+// The immutable production Redis image is built for amd64. Docker Desktop
+// emulates it on ARM hosts; propagate the same platform to backup/restore drills.
+const dockerEnv = { ...process.env, DOCKER_DEFAULT_PLATFORM: 'linux/amd64' };
+
 const run = (command, args, options = {}) => {
   const result = spawnSync(command, args, {
     cwd: root,
     encoding: 'utf8',
+    env: dockerEnv,
+    timeout: 120_000,
     ...options,
   });
   if (result.status !== 0) {
     throw new Error(
-      `${command} ${args.join(' ')} failed\n${result.stdout}\n${result.stderr}`,
+      `${command} ${args.join(' ')} failed\n${result.error ?? ''}\n${result.stdout}\n${result.stderr}`,
     );
   }
   return result.stdout.trim();
@@ -64,10 +70,30 @@ test('rejects invalid backup retention before touching Docker or backups', () =>
   }
 });
 
-test('preserves current runtime state and removes only legacy config keys', async (t) => {
+test('preserves current runtime state and removes only legacy config keys', { timeout: 600_000 }, async (t) => {
   if (spawnSync('docker', ['info'], { stdio: 'ignore' }).status !== 0) {
     t.skip('Docker is unavailable');
     return;
+  }
+
+  // Pull separately so a first run shows download progress instead of hanging
+  // inside spawnSync. Bound registry/network failures before creating fixtures.
+  const cachedImage = spawnSync('docker', ['image', 'inspect', image, '--format', '{{.Architecture}}'], {
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  if (cachedImage.status !== 0 || cachedImage.stdout.trim() !== 'amd64') {
+    await new Promise((resolve, reject) => {
+      const child = spawn('docker', ['pull', '--platform', 'linux/amd64', image], {
+        env: dockerEnv,
+        stdio: 'inherit',
+        timeout: 300_000,
+      });
+      child.on('error', reject);
+      child.on('exit', (code, signal) =>
+        code === 0 ? resolve() : reject(new Error(`Redis image pull failed: ${signal ?? code}`)),
+      );
+    });
   }
 
   const suffix = `${process.pid}-${Date.now()}`;
@@ -180,13 +206,14 @@ test('preserves current runtime state and removes only legacy config keys', asyn
     const child = spawn('bash', [backupScript, '--verify'], {
       cwd: root,
       env: {
-        ...process.env,
+        ...dockerEnv,
         REDIS_CONTAINER: container,
         REDIS_BACKUP_RETENTION_DAYS: '7',
         REDIS_BACKUP_DIR: backupDir,
         REDIS_RESTORE_WAIT_ATTEMPTS: '120',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 180_000,
     });
     let output = '';
     child.stdout.on('data', (chunk) => {
@@ -195,6 +222,7 @@ test('preserves current runtime state and removes only legacy config keys', asyn
     child.stderr.on('data', (chunk) => {
       output += chunk;
     });
+    child.on('error', reject);
     child.on('exit', (code) =>
       code === 0 ? resolve() : reject(new Error(output)),
     );
@@ -256,7 +284,7 @@ test('preserves current runtime state and removes only legacy config keys', asyn
     ],
     {
       env: {
-        ...process.env,
+        ...dockerEnv,
         TRADEJS_CONFIRM_LEGACY_RUNTIME_CLEANUP:
           'DELETE_LEGACY_RUNTIME_KEYS',
       },

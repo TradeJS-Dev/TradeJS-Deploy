@@ -389,3 +389,12 @@ checks, read-only Timescale and isolated Redis. It does not refresh history.
 A failed/interrupted attempt remains terminal; another attempt needs another
 explicit authorization. A completed verified bundle takes precedence over an
 older cached failure for later ordinary requests.
+
+### Local deployment checks on Apple Silicon
+
+Run `yarn checks` with Node.js 24 and Docker Desktop running. The Redis
+persistence test uses the exact production image with `linux/amd64`, including
+its backup and restore containers; Docker Desktop emulates it on ARM hosts.
+The first run downloads the image with visible progress and a five-minute
+limit. Later runs reuse the cached image. A failed download fails the check;
+it does not skip persistence verification or substitute another Redis version.
