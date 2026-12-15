@@ -371,3 +371,21 @@ docker exec nginx nginx -t
 "${compose[@]}" up -d certbot certbot-cron
 python3 ./scripts/capture-runtime-components.py
 ```
+
+### Explicit retry of failed image-bound replay
+
+On the host, after explicit operator authorization:
+
+```sh
+python3 scripts/mcp-replay-host.py --retry-of <failed-host-request-id> \
+  --attempt-id <new-64-hex-id> --reason "Operator authorized exact-image cached retry"
+```
+
+Reuse the same attempt id for the same operator request. This writes a private
+host authorization and a separate attempt; shared MCP/cron requests cannot
+self-authorize retries. Original failed results, logs and pair receipts remain
+unchanged. The attempt follows the existing executor/resource locks, exact-image
+checks, read-only Timescale and isolated Redis. It does not refresh history.
+A failed/interrupted attempt remains terminal; another attempt needs another
+explicit authorization. A completed verified bundle takes precedence over an
+older cached failure for later ordinary requests.
