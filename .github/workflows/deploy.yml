@@ -158,6 +158,9 @@ jobs:
             python3 ./scripts/configure-mptcp.py || rollback_app
             docker compose --env-file .env --env-file release.env -f docker-compose.prod.yml pull app || rollback_app
             ./scripts/set-runtime-image-digest.sh .env "ghcr.io/tradejs-dev/tradejs-project-app:$DEPLOY_PROJECT_SHA" >/dev/null || rollback_app
+            docker run --rm -i --network none --sysctl net.mptcp.enabled=0 --entrypoint node \
+              "ghcr.io/tradejs-dev/tradejs-project-app:$DEPLOY_PROJECT_SHA" --input-type=module \
+              < ./scripts/check-signal-runtime.mjs || rollback_app
 
             previous_manifest="releases/runtime-package-manifest-previous.json"
             incoming_manifest="releases/runtime-package-manifest-$DEPLOY_PROJECT_SHA.json"
@@ -171,6 +174,9 @@ jobs:
             docker create --name "$incoming_container" "ghcr.io/tradejs-dev/tradejs-project-app:$DEPLOY_PROJECT_SHA" >/dev/null ||
               rollback_app
             docker cp "$incoming_container:/app/runtime-package-manifest.json" "$incoming_manifest" ||
+              rollback_app
+            candle_sql="releases/candles-$DEPLOY_PROJECT_SHA.sql"
+            docker cp "$incoming_container:/app/node_modules/@tradejs/infra/sql/20261215_candles_series_index.sql" "$candle_sql" ||
               rollback_app
             docker rm "$incoming_container" >/dev/null
             docker run --sysctl net.mptcp.enabled=0 --rm --entrypoint node -v "$HOME:/deploy" "ghcr.io/tradejs-dev/tradejs-project-app:$DEPLOY_PROJECT_SHA" /deploy/scripts/compare-runtime-manifests.mjs "/deploy/$previous_manifest" "/deploy/$incoming_manifest" "/deploy/$manifest_diff" ||
@@ -229,4 +235,5 @@ jobs:
             ./scripts/install-runtime-feedback-cron.sh || rollback_app
             bash ./scripts/verify-mptcp-disabled.sh --env-file .env --env-file release.env -f docker-compose.prod.yml || rollback_app
             docker exec nginx nginx -t
+            ./scripts/apply-candle-storage.sh "$candle_sql" || rollback_app
             docker compose --env-file .env --env-file release.env -f docker-compose.prod.yml ps app

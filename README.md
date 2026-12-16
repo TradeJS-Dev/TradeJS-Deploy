@@ -31,6 +31,16 @@ from source and it does not depend directly on npm package publishing.
 - Deploy waits for the updated app container to become healthy, runs
   `runtime-control verify`, prints logs and rolls back both the app image and
   runtime env on failure, then validates Nginx with `nginx -t`.
+- App deployments test indicator reads in the incoming image before replacing
+  the app. A cohort without the shared snapshot reader or the packaged candle
+  index SQL cannot advance. The independent app rollback script remains usable.
+  After health and runtime verification, Deploy checks the SQL digest and runs
+  one transaction with a two-second lock timeout. It removes only the verified
+  redundant series index and enables compression after 30 days on the existing
+  compression-enabled candles hypertable. Existing custom cutoffs, retention
+  and subsequent manual pauses are preserved. An SQL failure rolls back the
+  transaction and triggers app rollback. A later manual app rollback retains
+  these backwards-compatible storage changes.
 - A successful app rollout seals a verification receipt in
   `data/runtime-verification/<user>/<deployment>/<Project SHA>/<composition>/`.
   It includes the exact package manifest, the digest observed from the running

@@ -16,14 +16,12 @@ CREATE TABLE IF NOT EXISTS candles (
 
 SELECT create_hypertable('candles', 'ts', if_not_exists => TRUE, chunk_time_interval => interval '7 days');
 
-CREATE INDEX IF NOT EXISTS candles_provider_symbol_interval_ts_idx
-  ON candles (provider, symbol, interval, ts DESC);
-
 ALTER TABLE candles SET (
   timescaledb.compress,
   timescaledb.compress_segmentby = 'provider, symbol, interval'
 );
 
+SELECT add_compression_policy('candles', INTERVAL '30 days', schedule_interval => INTERVAL '12 hours', if_not_exists => TRUE);
 SELECT add_retention_policy('candles', INTERVAL '365 days');
 
 CREATE TABLE IF NOT EXISTS derivatives_market (
