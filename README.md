@@ -76,7 +76,7 @@ from source and it does not depend directly on npm package publishing.
   replay runs with a read-only Timescale role, an isolated Redis instance,
   bounded resources, and no exchange-facing transport; its image lease is
   retained until the feedback artifact is collected.
-- Redis Stack uses an immutable Deploy image based on `7.4.0-v8` with Redis server and recovery tools at `7.4.12`. It uses AOF (`everysec`) plus RDB snapshots, and is backed up with a restore drill before deploys and once per day. Backups are retained under `~/backups/redis` for 7 days by default.
+- Redis Stack uses an immutable Deploy image based on `7.4.0-v8` with Redis server and recovery tools at `7.4.12`. It uses AOF (`everysec`) plus RDB snapshots, and is backed up with a restore drill before deploys and once per day. The daily job also cleans the Ubuntu package cache and archived system journal.
 - Redis explicitly uses `/data/dump.rdb`, making the named `redisdata` volume the sole persistence location. A deployment is rejected when Redis uses any other persistence path. The persistent-key count must match after Redis is recreated.
 - `TradeJS-Site` and `TradeJS-Docs` publish full-SHA images without server
   credentials. Their production rollout happens only through Deploy's typed
@@ -148,6 +148,34 @@ The check requires both the persistent Docker sysctl setting and the observed na
 be zero for every running Compose container. An empty container set or an
 unreadable namespace fails verification. This check does not establish runtime
 strategy or replay correctness.
+
+## Daily server maintenance
+
+The existing `Redis backup and restore drill` workflow runs once daily at
+01:17 UTC (04:17 Moscow time) and supports manual dispatch. The scheduled job
+runs the same verified backup as deployments and runtime operations. It also
+clears the APT cache and rotates the system journal. Vacuuming keeps the last
+14 days and any archive that straddles the cutoff. Package lists, application
+logs and Docker volumes are outside this cleanup. Each task runs even if
+another fails, and any failure fails the job.
+
+After a successful restore drill, `~/scripts/redis-backup.sh` keeps the newest
+complete snapshot in `~/backups/redis` for each of the last seven Moscow calendar
+dates, including today. `REDIS_BACKUP_RETENTION_DAYS` overrides that window.
+The timestamp comes from the UTC filename. Additional verified backups,
+including pre-deploy backups, replace the earlier copy for the same day.
+A backup without `--verify` does not trigger deletion. A shared lock serializes
+backup writers and protects audit readers. Retention validates metadata and
+checksums before deleting any snapshot or its two sidecars. Missing days do
+not extend the window. An invalid backup stops pruning.
+
+Install the scripts together with the existing Deploy scripts. Preview
+retention on the server without starting a backup or rotating journals.
+
+```bash
+python3 ~/scripts/redis-retention.py ~/backups/redis 7 --dry-run
+python3 ~/scripts/vacuum-journal.py --dry-run
+```
 
 ## Docker Maintenance
 

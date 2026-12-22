@@ -106,6 +106,9 @@ jobs:
             fi
 
             if [ "$RUNTIME_ACTION" = audit-backups ]; then
+              # Retention must not remove a file between its checksum and restore.
+              exec 9>>"$HOME/backups/redis/.redis-backup.lock"
+              flock -s 9
               mapfile -t backups < <(
                 find "$HOME/backups/redis" -maxdepth 1 -type f \
                   -name 'dump-*.rdb' | sort -r | head -n 5

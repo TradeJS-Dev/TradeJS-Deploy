@@ -9,11 +9,16 @@ jobs:
   backup:
     runs-on: ubuntu-latest
     steps:
-      - name: Run server-side backup and restore drill
+      - name: Verify Redis backup and run daily server maintenance
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
-          command_timeout: 15m
-          script: ~/scripts/redis-backup.sh --verify
+          command_timeout: 25m
+          script: |
+            status=0
+            ~/scripts/redis-backup.sh --verify || status=1
+            apt-get clean || status=1
+            python3 ~/scripts/vacuum-journal.py || status=1
+            exit "$status"

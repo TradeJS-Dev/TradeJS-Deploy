@@ -188,19 +188,10 @@ test('preserves current runtime state and removes only legacy config keys', { ti
     JSON.stringify({ deploymentId: 'production', status: 'healthy' }),
   ]);
 
-  const retentionFixtures = [
-    ['dump-expired.rdb', 7.5],
-    ['dump-expired.rdb.sha256', 7.5],
-    ['dump-expired.rdb.meta.json', 7.5],
-    ['dump-recent.rdb', 6.5],
-    ['unrelated.rdb', 30],
-  ];
-  for (const [name, ageDays] of retentionFixtures) {
-    const fixture = path.join(backupDir, name);
-    fs.writeFileSync(fixture, 'retention fixture');
-    const timestamp = new Date(Date.now() - ageDays * 86400000);
-    fs.utimesSync(fixture, timestamp, timestamp);
-  }
+  // Legacy/noncanonical files are outside the managed snapshot collection.
+  const unrelated = path.join(backupDir, 'dump-expired.rdb');
+  fs.writeFileSync(unrelated, 'not a TradeJS backup');
+  fs.utimesSync(unrelated, 1, 1);
 
   await new Promise((resolve, reject) => {
     const child = spawn('bash', [backupScript, '--verify'], {
@@ -227,13 +218,33 @@ test('preserves current runtime state and removes only legacy config keys', { ti
       code === 0 ? resolve() : reject(new Error(output)),
     );
   });
-  for (const [name, ageDays] of retentionFixtures) {
-    assert.equal(fs.existsSync(path.join(backupDir, name)), ageDays < 7 || name === 'unrelated.rdb');
-  }
-  assert.equal(
-    fs.readdirSync(backupDir).filter((name) => name.endsWith('.rdb')).length,
-    3,
+  assert.equal(fs.readFileSync(unrelated, 'utf8'), 'not a TradeJS backup');
+  const snapshots = fs.readdirSync(backupDir).filter((name) =>
+    /^dump-\d{8}T\d{6}Z\.rdb$/.test(name),
   );
+  assert.equal(snapshots.length, 1);
+  run('sha256sum', ['--check', path.join(backupDir, snapshots[0] + '.sha256')]);
+  assert.ok(fs.existsSync(path.join(backupDir, snapshots[0] + '.meta.json')));
+  assert.ok(!fs.readdirSync(backupDir).some((name) => name.startsWith('.pending-')));
+
+  // Force the readiness deadline to expire. A failed drill must not publish
+  // a replacement or discard the last working snapshot.
+  const beforeFailure = fs.readdirSync(backupDir).sort();
+  const failure = spawnSync('bash', [backupScript, '--verify'], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: {
+      ...dockerEnv,
+      REDIS_CONTAINER: container,
+      REDIS_BACKUP_DIR: backupDir,
+      REDIS_RESTORE_WAIT_ATTEMPTS: '0',
+    },
+  });
+  assert.equal(failure.status, 1);
+  assert.match(failure.stderr, /Redis restore drill failed/);
+  assert.deepEqual(fs.readdirSync(backupDir).sort(), beforeFailure);
+  run('sha256sum', ['--check', path.join(backupDir, snapshots[0] + '.sha256')]);
 
   run('docker', ['rm', '-f', container]);
   startRedis();

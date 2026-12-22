@@ -193,9 +193,14 @@ assert(
 );
 assert(
   workflow.includes('./scripts/redis-backup.sh --verify') &&
-    backupWorkflow.includes('schedule:') &&
-    backupWorkflow.includes('redis-backup.sh --verify'),
-  'Redis backup drill and post-Compose persistence checks are missing',
+    backupWorkflow.match(/- cron:/g)?.length === 1 &&
+    backupWorkflow.includes('redis-backup.sh --verify') &&
+    backupWorkflow.includes('apt-get clean') &&
+    backupWorkflow.includes('vacuum-journal.py') &&
+    redisBackup.includes('redis-retention.py') &&
+    redisBackup.includes('.redis-backup.lock') &&
+    runtimeControlWorkflow.includes('.redis-backup.lock'),
+  'Daily maintenance must use the existing backup schedule and lock',
 );
 assert(
   !runtimeControlWorkflow.includes('confirm_mutation') &&

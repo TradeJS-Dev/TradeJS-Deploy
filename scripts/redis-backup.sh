@@ -9,8 +9,6 @@ if [[ ! "$retention_days" =~ ^[1-9][0-9]*$ ]]; then
 fi
 redis_image="ghcr.io/tradejs-dev/tradejs-redis-stack:4029b3b618010c6b2ba65071ddc15ad6c246fa0e"
 redis_container="${REDIS_CONTAINER:-inv-redis}"
-timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-backup_path="$backup_root/dump-$timestamp.rdb"
 persistent_count_script="local cursor='0'; local count=0; repeat local result=redis.call('SCAN', cursor, 'COUNT', 1000); cursor=result[1]; for _, key in ipairs(result[2]) do if redis.call('PTTL', key) == -1 then count=count+1 end end until cursor == '0'; return count"
 verify=false
 mptcp_sysctls=()
@@ -35,7 +33,21 @@ if [[ ! "$redis_container" =~ ^[A-Za-z0-9_.-]+$ ]]; then
   exit 1
 fi
 
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$backup_root"
+backup_root="$(cd -- "$backup_root" && pwd -P)"
+# All backup callers (scheduled, deploy and runtime control) share this lock.
+# The shell keeps the locked file description open, including on macOS without flock(1).
+exec 9>>"$backup_root/.redis-backup.lock"
+python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
+timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+backup_path="$backup_root/dump-$timestamp.rdb"
+for suffix in "" .sha256 .meta.json; do
+  if [[ -e "$backup_path$suffix" || -L "$backup_path$suffix" ]]; then
+    echo "Redis backup already exists for $timestamp" >&2
+    exit 1
+  fi
+done
 source_dir="$(
   docker exec "$redis_container" redis-cli --raw CONFIG GET dir | sed -n '2p'
 )"
@@ -86,39 +98,48 @@ if [ "$snapshot_ready" != "true" ]; then
     "${in_progress:-unknown}" >&2
   exit 1
 fi
-docker cp "$redis_container:$source_dir/$source_dbfilename" "$backup_path.tmp"
-mv "$backup_path.tmp" "$backup_path"
-sha256sum "$backup_path" > "$backup_path.sha256"
+# Keep failed or interrupted restore drills out of the published collection.
+stage="$(mktemp -d "$backup_root/.pending-XXXXXXXX")"
+pending="$stage/dump-$timestamp.rdb"
+drill_id=""
+cleanup() {
+  if [[ -n "$drill_id" ]]; then
+    docker rm -f "$drill_id" >/dev/null 2>&1 || true
+  fi
+  rm -f -- "$pending" "$pending.sha256" "$pending.meta.json"
+  rmdir "$stage"
+}
+trap cleanup EXIT
+docker cp "$redis_container:$source_dir/$source_dbfilename" "$pending"
+digest="$(sha256sum "$pending")"
+printf '%s  %s\n' "${digest%% *}" "$backup_path" > "$pending.sha256"
 docker run ${mptcp_sysctls[@]+"${mptcp_sysctls[@]}"} --rm --user 0 --entrypoint redis-check-rdb \
-  -v "$backup_root:/backup:ro" \
-  "$redis_image" "/backup/$(basename "$backup_path")" >/dev/null
+  -v "$stage:/backup:ro" \
+  "$redis_image" "/backup/$(basename "$pending")" >/dev/null
 
 if [ "$verify" = true ]; then
-  drill_name="inv-redis-restore-drill-$timestamp"
-  cleanup() {
-    docker rm -f "$drill_name" >/dev/null 2>&1 || true
-  }
-  trap cleanup EXIT
-  docker run ${mptcp_sysctls[@]+"${mptcp_sysctls[@]}"} -d --name "$drill_name" --user 0 \
-    -v "$backup_path:/data/dump.rdb:ro" "$redis_image" \
+  drill_id="$(docker run ${mptcp_sysctls[@]+"${mptcp_sysctls[@]}"} -d --name "inv-redis-restore-drill-$timestamp" --user 0 \
+    -v "$pending:/data/dump.rdb:ro" "$redis_image" \
     redis-stack-server --dir /data --dbfilename dump.rdb \
-    --appendonly no >/dev/null
+    --appendonly no)"
   restored=false
-  for _attempt in $(seq 1 "${REDIS_RESTORE_WAIT_ATTEMPTS:-300}"); do
-    if docker exec "$drill_name" redis-cli ping | grep -q PONG; then
+  attempt=0
+  while [ "$attempt" -lt "${REDIS_RESTORE_WAIT_ATTEMPTS:-300}" ]; do
+    attempt=$((attempt + 1))
+    if docker exec "$drill_id" redis-cli ping | grep -q PONG; then
       restored=true
       break
     fi
     sleep 1
   done
   [ "$restored" = "true" ] || {
-    docker logs "$drill_name"
+    docker logs "$drill_id"
     echo "Redis restore drill failed" >&2
     exit 1
   }
-  restored_dbsize="$(docker exec "$drill_name" redis-cli --raw DBSIZE)"
+  restored_dbsize="$(docker exec "$drill_id" redis-cli --raw DBSIZE)"
   restored_persistent_keys="$(
-    docker exec "$drill_name" redis-cli --raw EVAL "$persistent_count_script" 0
+    docker exec "$drill_id" redis-cli --raw EVAL "$persistent_count_script" 0
   )"
   snapshot_dbsize="$restored_dbsize"
   snapshot_persistent_keys="$restored_persistent_keys"
@@ -134,17 +155,19 @@ if [ "$verify" = true ]; then
       "$source_persistent_keys" "$restored_persistent_keys" \
       "$source_dbsize" "$restored_dbsize" >&2
   fi
+  docker rm -f "$drill_id" >/dev/null
+  drill_id=""
 fi
 
 printf '{"schema":"tradejs-redis-backup/v1","createdAt":"%s","dbSize":%s,"persistentKeyCount":%s,"sourceDir":"%s","sourceDbfilename":"%s"}\n' \
   "$timestamp" "$snapshot_dbsize" "$snapshot_persistent_keys" \
   "$source_dir" "$source_dbfilename" \
-  > "$backup_path.meta.json"
+  > "$pending.meta.json"
 
-find "$backup_root" -type f \( \
-  -name 'dump-*.rdb' -o \
-  -name 'dump-*.rdb.sha256' -o \
-  -name 'dump-*.rdb.meta.json' \
-\) \
-  -mmin "+$((retention_days * 24 * 60))" -delete
+mv "$pending.sha256" "$backup_path.sha256"
+mv "$pending.meta.json" "$backup_path.meta.json"
+mv "$pending" "$backup_path"
+if [ "$verify" = true ]; then
+  python3 "$script_dir/redis-retention.py" "$backup_root" "$retention_days" --verified "$timestamp" >&2
+fi
 echo "$backup_path"
