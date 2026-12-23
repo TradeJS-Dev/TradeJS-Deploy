@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -47,6 +48,35 @@ class MaintenanceTests(unittest.TestCase):
 
     def plan(self, containers=()):
         return m.plan(self.images, containers, self.snapshot, NOW, 86400)
+
+    def test_inventory_restarts_from_ls_after_object_disappears(self):
+        for kind in ('container', 'image'):
+            missing = subprocess.CalledProcessError(
+                1, 'docker', stderr=f'Error response from daemon: No such {kind}: gone')
+            fresh = [{'Id': 'fresh'}]
+            with self.subTest(kind=kind), patch.object(
+                    m, 'docker', side_effect=['old gone', missing, 'fresh', json.dumps(fresh)]) as docker:
+                self.assertEqual(m.inventory(kind), fresh)
+                self.assertEqual([call.args for call in docker.call_args_list], [
+                    (kind, 'ls', '-aq', '--no-trunc'), (kind, 'inspect', 'gone', 'old'),
+                    (kind, 'ls', '-aq', '--no-trunc'), (kind, 'inspect', 'fresh')])
+
+    def test_inventory_failures_never_reach_cleanup(self):
+        gone = subprocess.CalledProcessError(1, 'docker', stderr='Error: No such object: gone')
+        denied = subprocess.CalledProcessError(1, 'docker', stderr='permission denied')
+        for responses, error in [
+                (['gone', gone] * 3, subprocess.CalledProcessError),
+                (['gone', denied], subprocess.CalledProcessError),
+                (['gone', '[{"Id":"other"}]'], ValueError),
+                (['', 'a b', '[{"Id":"a"}]'], ValueError)]:
+            with self.subTest(responses=responses), \
+                    patch.object(sys, 'argv', ['maintenance', '--release-dir', str(self.root)]), \
+                    patch.object(m, 'docker', side_effect=responses) as docker, \
+                    patch.object(m, 'apply') as apply:
+                with self.assertRaises(error):
+                    m.main()
+                self.assertEqual(docker.call_count, len(responses))
+                apply.assert_not_called()
 
     def test_current_and_two_latest_versions_are_preserved(self):
         _, delete, keep = self.plan()

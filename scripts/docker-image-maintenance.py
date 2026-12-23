@@ -28,13 +28,30 @@ LEASE = 'tradejs.runtime-feedback.image-lease'
 EXPIRES = 'tradejs.runtime-feedback.expires-at'
 
 
-def docker(*args):
-    return subprocess.check_output(['docker', *args], text=True).strip()
+def docker(*args, capture_error=False):
+    stderr = subprocess.PIPE if capture_error else None
+    return subprocess.check_output(['docker', *args], text=True, stderr=stderr).strip()
 
 
 def inventory(kind):
-    ids = sorted(set(docker(kind, 'ls', '-aq', '--no-trunc').split()))
-    return json.loads(docker(kind, 'inspect', *ids)) if ids else []
+    for attempt in range(3):
+        ids = sorted(set(docker(kind, 'ls', '-aq', '--no-trunc').split()))
+        if not ids:
+            return []
+        try:
+            objects = json.loads(docker(kind, 'inspect', *ids, capture_error=True))
+        except subprocess.CalledProcessError as error:
+            # A concurrent removal invalidates the entire batch, including partial stdout.
+            errors = (error.stderr or '').strip().splitlines()
+            if attempt == 2 or not errors or not all(
+                    re.search(r'No such (?:container|image|object):', line) for line in errors):
+                if errors:
+                    print(error.stderr.strip(), file=sys.stderr)
+                raise
+            continue
+        if sorted(obj['Id'] for obj in objects) != ids:
+            raise ValueError(f'Incomplete Docker {kind} inventory; refusing cleanup')
+        return objects
 
 
 def release_snapshot(root):
