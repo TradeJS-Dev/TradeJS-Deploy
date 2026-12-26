@@ -55,6 +55,38 @@ test('accepts one exact beta framework cohort', () => {
   assert.equal(result.outputManifest.nextFrameworkVersion, '3.1.9-beta.42');
 });
 
+test('reports stable plugins separately from the framework and strategies', () => {
+  const result = run({
+    packages: {
+      '@tradejs/node': '3.1.31-beta.365',
+      '@tradejs/plugin-cryptohftdata': '0.1.1',
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.outputManifest.nextFrameworkVersion, '3.1.31-beta.365');
+  assert.equal(result.outputManifest.nextReleaseChannel, 'beta');
+  assert.deepEqual(result.outputManifest.changedStrategies, []);
+  const plugin = result.outputManifest.changedPackages.find(
+    (entry) => entry.name === '@tradejs/plugin-cryptohftdata',
+  );
+  assert.deepEqual(plugin, {
+    name: '@tradejs/plugin-cryptohftdata',
+    previous: null,
+    next: '0.1.1',
+  });
+});
+
+test('rejects beta plugins even when their version matches the framework', () => {
+  const result = run({
+    packages: {
+      '@tradejs/node': '3.1.31-beta.365',
+      '@tradejs/plugin-example': '3.1.31-beta.365',
+    },
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /prerelease host packages/);
+});
+
 test('rejects a prerelease host-provided package', () => {
   const result = run({
     packages: {

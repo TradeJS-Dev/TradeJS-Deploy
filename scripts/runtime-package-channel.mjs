@@ -5,6 +5,7 @@ const isFrameworkRuntimePackage = (packageName) =>
   packageName.startsWith('@tradejs/') &&
   packageName !== '@tradejs/base' &&
   packageName !== '@tradejs/strategy-kit' &&
+  !packageName.startsWith('@tradejs/plugin-') &&
   !packageName.startsWith('@tradejs/strategy-');
 
 export const validateRuntimePackageChannel = (manifest) => {

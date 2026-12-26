@@ -24,8 +24,8 @@ from source and it does not depend directly on npm package publishing.
   Git-owned computed `strategyRevision` and `deploymentCompositionId` changes.
 - Production Project images contain one exact framework cohort: either a
   canonical stable version or one verified `x.y.z-beta.N` version shared by
-  every framework package. Base, Strategy Kit, and strategy packages remain
-  exact and stable-only. Deploy rejects mixed framework versions and every
+  every framework package. Base, Strategy Kit, strategies and plugins require
+  exact stable versions. Deploy rejects mixed framework versions and every
   other prerelease shape.
 - The app image supervises Next.js, the signals daemon, and the market WebSocket gateway. The compose healthcheck requires both ports `3000` and `3001` to be healthy, while Nginx proxies `/ws/market` to the gateway with WebSocket upgrade headers.
 - Deploy waits for the updated app container to become healthy, runs
