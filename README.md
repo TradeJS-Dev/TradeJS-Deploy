@@ -5,6 +5,9 @@ Infrastructure repository for the hosted TradeJS stack.
 This repo deploys prebuilt Docker images. It does not build application code
 from source and it does not depend directly on npm package publishing.
 
+A production deployment can run automated orders with real funds. Verify the
+target account and trading settings before rollout. See [Trading risks](https://docs.tradejs.dev/introduction/trading-risks).
+
 ## Runtime Model
 
 - `TradeJS-Project` builds and pushes:
